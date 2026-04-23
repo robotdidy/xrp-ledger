@@ -1,0 +1,175 @@
+#pragma once
+
+#include <xrpld/app/ledger/detail/TimeoutCounter.h>
+#include <xrpld/app/main/Application.h>
+#include <xrpld/overlay/PeerSet.h>
+
+#include <xrpl/basics/CountedObject.h>
+#include <xrpl/ledger/Ledger.h>
+
+#include <mutex>
+#include <set>
+#include <utility>
+
+namespace xrpl {
+
+// A ledger we are trying to acquire
+class InboundLedger final : public TimeoutCounter,
+                            public std::enable_shared_from_this<InboundLedger>,
+                            public CountedObject<InboundLedger>
+{
+public:
+    using clock_type = beast::abstract_clock<std::chrono::steady_clock>;
+
+    // These are the reasons we might acquire a ledger
+    enum class Reason {
+        HISTORY,   // Acquiring past ledger
+        GENERIC,   // Generic other reasons
+        CONSENSUS  // We believe the consensus round requires this ledger
+    };
+
+    InboundLedger(
+        Application& app,
+        uint256 const& hash,
+        std::uint32_t seq,
+        Reason reason,
+        clock_type&,
+        std::unique_ptr<PeerSet> peerSet);
+
+    ~InboundLedger();
+
+    // Called when another attempt is made to fetch this same ledger
+    void
+    update(std::uint32_t seq);
+
+    /** Returns true if we got all the data. */
+    bool
+    isComplete() const
+    {
+        return complete_;
+    }
+
+    /** Returns false if we failed to get the data. */
+    bool
+    isFailed() const
+    {
+        return failed_;
+    }
+
+    std::shared_ptr<Ledger const>
+    getLedger() const
+    {
+        return mLedger;
+    }
+
+    std::uint32_t
+    getSeq() const
+    {
+        return mSeq;
+    }
+
+    bool
+    checkLocal();
+    void
+    init(ScopedLockType& collectionLock);
+
+    bool
+    gotData(std::weak_ptr<Peer>, std::shared_ptr<protocol::TMLedgerData> const&);
+
+    using neededHash_t = std::pair<protocol::TMGetObjectByHash::ObjectType, uint256>;
+
+    /** Return a Json::objectValue. */
+    Json::Value
+    getJson(int);
+
+    void
+    runData();
+
+    void
+    touch()
+    {
+        mLastAction = m_clock.now();
+    }
+
+    clock_type::time_point
+    getLastAction() const
+    {
+        return mLastAction;
+    }
+
+private:
+    enum class TriggerReason { added, reply, timeout };
+
+    void
+    filterNodes(std::vector<std::pair<SHAMapNodeID, uint256>>& nodes, TriggerReason reason);
+
+    void
+    trigger(std::shared_ptr<Peer> const&, TriggerReason);
+
+    std::vector<neededHash_t>
+    getNeededHashes();
+
+    void
+    addPeers();
+
+    void
+    tryDB(NodeStore::Database& srcDB);
+
+    void
+    done();
+
+    void
+    onTimer(bool progress, ScopedLockType& peerSetLock) override;
+
+    std::size_t
+    getPeerCount() const;
+
+    std::weak_ptr<TimeoutCounter>
+    pmDowncast() override;
+
+    int
+    processData(std::shared_ptr<Peer> peer, protocol::TMLedgerData& data);
+
+    bool
+    takeHeader(std::string const& data);
+
+    void
+    receiveNode(protocol::TMLedgerData& packet, SHAMapAddNode&);
+
+    bool
+    takeTxRootNode(Slice const& data, SHAMapAddNode&);
+
+    bool
+    takeAsRootNode(Slice const& data, SHAMapAddNode&);
+
+    std::vector<uint256>
+    neededTxHashes(int max, SHAMapSyncFilter* filter) const;
+
+    std::vector<uint256>
+    neededStateHashes(int max, SHAMapSyncFilter* filter) const;
+
+    clock_type& m_clock;
+    clock_type::time_point mLastAction;
+
+    std::shared_ptr<Ledger> mLedger;
+    bool mHaveHeader{false};
+    bool mHaveState{false};
+    bool mHaveTransactions{false};
+    bool mSignaled{false};
+    bool mByHash{true};
+    std::uint32_t mSeq;
+    Reason const mReason;
+
+    std::set<uint256> mRecentNodes;
+
+    SHAMapAddNode mStats;
+
+    // Data we have received from peers
+    std::mutex mReceivedDataLock;
+    std::vector<std::pair<std::weak_ptr<Peer>, std::shared_ptr<protocol::TMLedgerData>>>
+        mReceivedData;
+    bool mReceiveDispatched{false};
+    std::unique_ptr<PeerSet> mPeerSet;
+};
+
+}  // namespace xrpl
